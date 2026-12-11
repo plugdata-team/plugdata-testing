@@ -197,6 +197,18 @@ jobs:
             echo "MESA_GLSL_VERSION_OVERRIDE=450"
           } >> "$GITHUB_ENV"
 
+      # Mini-dumps are only written when a process crashes, so this costs nothing on a passing run
+      - name: Enable crash dumps (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\crashdumps" | Out-Null
+          $key = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps'
+          New-Item -Force $key | Out-Null
+          Set-ItemProperty $key DumpFolder "$env:RUNNER_TEMP\crashdumps"
+          Set-ItemProperty $key DumpType 1 -Type DWord
+          Set-ItemProperty $key DumpCount 3 -Type DWord
+
       # ---- Run the test suite -------------------------------------------
       - name: Run tests
         shell: bash
@@ -210,4 +222,24 @@ jobs:
         with:
           name: test-output-${{ matrix.name }}
           path: test-output.log
+          if-no-files-found: ignore
+
+      - name: Analyse crash dumps (Windows)
+        if: always() && matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
+          foreach ($dump in Get-ChildItem "$env:RUNNER_TEMP\crashdumps" -Filter *.dmp -ErrorAction SilentlyContinue) {
+            Write-Host "=== $($dump.Name)"
+            if (Test-Path $cdb) {
+              & $cdb -z $dump.FullName -y "$env:GITHUB_WORKSPACE\plugdata\Plugins\Standalone;$env:GITHUB_WORKSPACE\plugdata\Plugins\VST3\plugdata.vst3\Contents\x86_64-win;$env:GITHUB_WORKSPACE\plugdata\build" -c '.ecxr;kn 40;q'
+            } else { Write-Host 'cdb.exe not found' }
+          }
+
+      - name: Upload crash dumps
+        if: always() && matrix.platform == 'windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: crash-dumps-${{ matrix.name }}
+          path: ${{ runner.temp }}/crashdumps
           if-no-files-found: ignore
